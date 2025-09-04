@@ -1,0 +1,15 @@
+{
+  "name": "vnc-perplexity-mcp",
+  "version": "1.0.0",
+  "description": "MCP Server for VNC-Perplexity API automation",
+  "main": "server.py",
+  "dependencies": {
+    "mcp": ">=0.2.0",
+    "httpx": ">=0.24.0"
+  },
+  "scripts": {
+    "start": "python server.py"
+  },
+  "author": "VNC-Perplexity Team",
+  "license": "MIT"
+}
