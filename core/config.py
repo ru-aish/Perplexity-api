@@ -20,8 +20,15 @@ class ServerConfig(BaseSettings):
     
     # VNC settings
     display: str = ":99"
-    vnc_port: int = 5999
+    vnc_port: int = 1001
     vnc_geometry: str = "1920x1080"
+    use_download_mode: bool = True  # Use download mode instead of clipboard
+    use_pattern_extraction: bool = True  # Use pattern extraction for clean answers
+    
+    # Color detection timing settings
+    initial_wait_before_detection: int = 5  # Wait 5 seconds before starting color detection
+    color_detection_timeout: int = 120  # 2 minutes timeout for color detection
+    fallback_to_download: bool = True  # Fallback to download if color detection fails
     
     # Directory paths
     base_dir: Path = Path(__file__).parent.parent

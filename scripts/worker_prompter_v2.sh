@@ -23,43 +23,42 @@ echo "🚀 Sending prompt to Worker $worker_id (Simplified v2 - direct execution
 # Set display
 export DISPLAY=:99
 
-# Step 1: Copy prompt to clipboard
-echo "📋 Copying prompt to clipboard..."
-echo "$prompt_text" | xclip -selection clipboard
+# Step 1: Activate Firefox window with timeout
+echo "🔄 Activating Firefox window..."
+timeout 3 xdotool search --class "firefox" windowactivate
+sleep 0.3
+
+# Step 2: Switch to worker-specific tab (Alt+1, Alt+2, etc.)
+echo "🔄 Switching to Alt+$worker_id..."
+timeout 3 xdotool key "alt+$worker_id"
+sleep 0.5
+
+xdotool mousemove 1785 455
+xdotool click 1
+sleep 0.5
+
+
+# Step 4: Type forward slash to focus prompt bar (CRITICAL)
+echo "💬 Typing forward slash to focus prompt bar..."
+timeout 3 xdotool type "/"
+sleep 0.3
+
+
+# Step 3: Clear any existing input and start fresh
+echo "🧹 Clearing input field..."
+timeout 3 xdotool key "ctrl+a"
+sleep 0.1
+timeout 3 xdotool key "Delete"
 sleep 0.2
 
-# Step 2: Activate Firefox window
-xdotool search --class "firefox" windowactivate
+# Step 5: Type the prompt directly (avoid clipboard issues)
+echo "📝 Typing prompt directly..."
+timeout 10 xdotool type "$prompt_text"
 sleep 0.3
 
-# Step 3: Switch to worker-specific tab (Alt+1, Alt+2, etc.)
-echo "🔄 Switching to Alt+$worker_id..."
-xdotool key "alt+$worker_id"
-sleep 0.8
-
-# Step 4: Clear any existing input and start fresh
-echo "🧹 Clearing input field..."
-xdotool key "ctrl+a"
-sleep 0.1
-xdotool key "Delete"
-sleep 0.3
-
-# Step 5: Type forward slash to focus prompt bar (CRITICAL)
-echo "💬 Typing forward slash to focus prompt bar..."
-xdotool type "/"
-sleep 0.5
-
-# Step 6: Paste the prompt from clipboard (MUCH FASTER)
-echo "📝 Pasting prompt from clipboard..."
-xdotool key "ctrl+v"
-echo "⏳ Waiting 0.5 seconds after paste..."
-sleep 0.5
-
-# Step 7: Submit the prompt (Ctrl+Return first, then Return)
+# Step 6: Submit the prompt
 echo "↵ Submitting prompt..."
-xdotool key "ctrl+Return"
-sleep 0.1
-xdotool key "Return"
+timeout 3 xdotool key "Return"
 
 # Step 8: Simple completion message
 echo "✅ Worker $worker_id: Task execution completed!"
