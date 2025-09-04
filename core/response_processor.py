@@ -14,7 +14,6 @@ from datetime import datetime
 
 # Add project root to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from extract_final_answers import PerplexityResponseExtractor
 
 from .config import config
 from .api_models import SlidingWindowState
@@ -526,21 +525,32 @@ class ResponseProcessor:
                 logger.info(f"✅ Custom pattern extraction successful: {len(cleaned_answer)} chars")
                 return cleaned_answer.strip()
             
-            # Fallback to original extractor
-            extractor = PerplexityResponseExtractor()
-            extracted_responses = extractor.extract_responses(raw_response)
+            # Fallback to basic answer extraction using regex patterns
+            logger.info("🔄 Using basic regex pattern extraction as fallback")
             
-            if extracted_responses:
-                latest_response = extracted_responses[-1]
-                cleaned_answer = latest_response.get('answer', '').strip()
+            # Try to extract answer sections using regex
+            answer_pattern = r'#\s*Answer\s*\(GPT-[^)]+\):\s*(.*?)(?=\n#|\n\n---|$)'
+            matches = re.findall(answer_pattern, raw_response, re.DOTALL | re.IGNORECASE)
+            
+            if matches:
+                # Get the last answer section
+                latest_answer = matches[-1].strip()
+                
+                # Clean the answer
+                lines = latest_answer.split('\n')
+                clean_lines = []
+                for line in lines:
+                    line = line.strip()
+                    if line and not line.startswith('[') and not line.startswith('http'):
+                        clean_lines.append(line)
+                
+                cleaned_answer = '\n'.join(clean_lines).strip()
                 
                 if cleaned_answer and len(cleaned_answer) > 10:
-                    logger.info(f"✅ Pattern extraction successful: {len(cleaned_answer)} chars")
+                    logger.info(f"✅ Regex pattern extraction successful: {len(cleaned_answer)} chars")
                     return cleaned_answer
-                else:
-                    logger.warning("⚠️ Pattern extraction returned short/empty result, falling back to basic processing")
-            else:
-                logger.warning("⚠️ No patterns matched, falling back to basic processing")
+            
+            logger.warning("⚠️ No patterns matched, falling back to basic processing")
             
             # Fallback to regular processing if extraction fails
             return await self.process_response(raw_response)

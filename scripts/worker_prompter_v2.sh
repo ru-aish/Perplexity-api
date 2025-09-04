@@ -51,9 +51,11 @@ sleep 0.1
 timeout 3 xdotool key "Delete"
 sleep 0.2
 
-# Step 5: Type the prompt directly (avoid clipboard issues)
-echo "📝 Typing prompt directly..."
-timeout 10 xdotool type "$prompt_text"
+# Step 5: Use clipboard + Ctrl+V for fast prompt input (MUCH FASTER)
+echo "📝 Setting prompt to clipboard and pasting..."
+DISPLAY=:99 echo "$prompt_text" | DISPLAY=:99 xclip -selection clipboard
+sleep 0.1
+timeout 3 xdotool key "ctrl+v"
 sleep 0.3
 
 # Step 6: Submit the prompt
