@@ -20,7 +20,7 @@ if pgrep -f "firefox" > /dev/null; then
     
     # Create/Navigate to Searcher1 tab
     DISPLAY=:99 xdotool key "ctrl+l"        # Focus address bar
-    sleep 0.5
+    sleep 1
     DISPLAY=:99 xdotool type "https://www.perplexity.ai/#?q=searcher1&model=gpt5&incognito"
     DISPLAY=:99 xdotool key "Return"
     sleep 5

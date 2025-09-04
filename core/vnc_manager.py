@@ -15,6 +15,7 @@ from datetime import datetime
 from .config import config
 from .api_models import WorkerRequest, WorkerResponse
 from .vnc_response_detector import VNCResponseDetector
+from .content_differ import ContentDiffer
 
 
 logger = logging.getLogger(__name__)
@@ -36,11 +37,45 @@ class VNCManager:
         # Initialize VNC response detector
         self.response_detector = VNCResponseDetector(display=self.config.display)
         
+        # Initialize content differ for differential extraction
+        self.content_differ = ContentDiffer(temp_dir=self.config.temp_dir)
+        
+    async def _cleanup_old_downloads(self) -> None:
+        """Clean up old downloaded files, keeping only essential files and max 2 total files"""
+        try:
+            temp_dir = Path(config.temp_dir)
+            if not temp_dir.exists():
+                return
+            
+            # Essential files to preserve
+            essential_files = {'README.md', 'current_response.md', 'last_response.md', 
+                             'sliding_window_state.json', 'reference.md'}
+            
+            # Get all searcher files (downloaded files)
+            searcher_files = [f for f in temp_dir.iterdir() 
+                            if f.is_file() and f.name.startswith('searcher') and f.name not in essential_files]
+            
+            # If we have too many files, remove the oldest ones
+            if len(searcher_files) > 0:  # Clean up all old searcher files
+                for file_path in searcher_files:
+                    file_path.unlink()
+                    logger.info(f"🗑️ Cleaned up old download: {file_path.name}")
+            
+            # Count total files after cleanup
+            remaining_files = [f for f in temp_dir.iterdir() if f.is_file()]
+            logger.info(f"📁 Temp directory: {len(remaining_files)} files remaining")
+            
+        except Exception as e:
+            logger.error(f"❌ Error cleaning up old downloads: {e}")
+    
     async def initialize(self) -> bool:
         """Initialize VNC environment and workers"""
         logger.info("🔧 Initializing VNC environment...")
         
         try:
+            # Clean up temp directory on startup
+            await self.content_differ.cleanup_temp_directory()
+            
             # Check if VNC is already running
             if await self._check_vnc_server():
                 logger.info("✅ VNC server already running")
@@ -466,7 +501,7 @@ class VNCManager:
             )
     
     async def get_response_with_download(self, worker_id: int) -> Optional[str]:
-        """Get response using download.sh script with proper file detection"""
+        """Get response using download.sh script with differential content extraction"""
         if worker_id not in self.workers:
             logger.error(f"❌ Invalid worker ID: {worker_id}")
             return None
@@ -479,12 +514,15 @@ class VNCManager:
             temp_dir = Path(config.temp_dir)
             temp_dir.mkdir(parents=True, exist_ok=True)
             
-            # Get list of existing files BEFORE download
-            existing_files = set()
-            if temp_dir.exists():
-                existing_files = {f.name for f in temp_dir.iterdir() if f.is_file()}
+            # Clean up any old downloaded files first (keep only 2 files max)
+            await self._cleanup_old_downloads()
             
-            logger.info(f"📁 Found {len(existing_files)} existing files before download")
+            # Get list of files BEFORE download for detection
+            files_before = set()
+            if temp_dir.exists():
+                files_before = {f.name for f in temp_dir.iterdir() if f.is_file() and f.name.startswith('searcher')}
+            
+            logger.info(f"📁 Files before download: {len(files_before)}")
             
             # Use download.sh script to download markdown content
             script_path = self.config.scripts_dir / "single_worker_download.sh"
@@ -508,134 +546,37 @@ class VNCManager:
             if stderr:
                 logger.warning(f"⚠️ Download script stderr: {stderr.decode('utf-8').strip()}")
             
-            # Wait a moment for file system to update
+            # Wait for file system to update
             await asyncio.sleep(2)
             
-            # Find NEW files created after download
-            current_files = set()
+            # Find the NEW downloaded file
+            files_after = set()
             if temp_dir.exists():
-                current_files = {f.name for f in temp_dir.iterdir() if f.is_file()}
+                files_after = {f.name for f in temp_dir.iterdir() if f.is_file() and f.name.startswith('searcher')}
             
-            new_files = current_files - existing_files
+            new_files = files_after - files_before
             logger.info(f"🆕 Found {len(new_files)} new files after download")
             
-            if new_files:
-                logger.info(f"📄 New files: {list(new_files)}")
-                
-                # Filter for markdown files and get the most recent one
-                new_md_files = [temp_dir / f for f in new_files if f.endswith('.md')]
-                
-                if new_md_files:
-                    # Use the most recent new markdown file
-                    latest_new_file = max(new_md_files, key=lambda f: f.stat().st_mtime)
-                    logger.info(f"📋 Using new file: {latest_new_file.name}")
-                else:
-                    # If no new .md files, try to use the newest file regardless of extension
-                    latest_new_file = temp_dir / max(new_files, key=lambda f: (temp_dir / f).stat().st_mtime)
-                    logger.info(f"📋 Using newest new file (non-md): {latest_new_file.name}")
-            else:
-                # Fallback: no new files detected, use most recent .md file
-                logger.warning("⚠️ No new files detected, falling back to most recent .md file")
-                md_files = list(temp_dir.glob("*.md"))
-                if not md_files:
-                    logger.warning(f"⚠️ No markdown files found in {temp_dir}")
-                    self.worker_status[worker_id] = 'ready'
-                    return None
-                
-                # Get the most recent file (by modification time)
-                latest_new_file = max(md_files, key=lambda f: f.stat().st_mtime)
-                logger.info(f"📋 Fallback to most recent file: {latest_new_file.name}")
-            
-            # Read file content
-            with open(latest_new_file, 'r', encoding='utf-8') as f:
-                content = f.read()
-            
-            logger.info(f"📖 Read {len(content)} characters from {latest_new_file.name}")
-            
-            # Extract the final answer from content
-            if latest_new_file.suffix == '.md':
-                # Process as markdown
-                response = await self._extract_final_answer_from_markdown(content)
-            else:
-                # Use content as-is if not markdown
-                response = content.strip()
-            
-            if response and len(response.strip()) > 10:
-                # Save processed response to new MD file with timestamp
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:-3]
-                processed_file = temp_dir / f"searcher{worker_id}-{timestamp}.md"
-                
-                with open(processed_file, 'w', encoding='utf-8') as f:
-                    f.write(response)
-                
-                self.worker_status[worker_id] = 'ready'
-                logger.info(f"✅ Response extracted and saved to: {processed_file.name} ({len(response)} chars)")
-                return response
-            else:
-                logger.warning(f"⚠️ No valid response extracted from {latest_new_file.name}")
-                self.worker_status[worker_id] = 'ready'
-                return None
-                
-        except Exception as e:
-            logger.error(f"❌ Error downloading response from Worker {worker_id}: {e}")
-            self.worker_status[worker_id] = 'ready'
-            return None
-        
-        searcher_name = self.workers[worker_id]
-        logger.info(f"⬇️ Getting response via download.sh from {searcher_name} (Worker {worker_id})")
-        
-        try:
-            # Create temp directory if it doesn't exist
-            temp_dir = Path(config.temp_dir)
-            temp_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Use download.sh script to download markdown content
-            script_path = self.config.scripts_dir / "single_worker_download.sh"
-            if not script_path.exists():
-                logger.error(f"❌ Single worker download script not found: {script_path}")
-                return None
-            
-            logger.info(f"🔽 Running single_worker_download.sh for {searcher_name}")
-            process = await asyncio.create_subprocess_exec(
-                str(script_path), searcher_name,
-                env={**os.environ, "DISPLAY": self.config.display},
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            
-            await asyncio.wait_for(process.wait(), timeout=30)
-            
-            # Find the downloaded markdown file in temp directory
-            # Look for the latest .md file that matches our expected pattern
-            md_files = list(temp_dir.glob("*.md"))
-            if not md_files:
-                logger.warning(f"⚠️ No markdown files found in {temp_dir}")
+            if not new_files:
+                logger.warning("⚠️ No new files detected after download")
                 self.worker_status[worker_id] = 'ready'
                 return None
             
-            # Get the most recent file (by modification time)
-            latest_md_file = max(md_files, key=lambda f: f.stat().st_mtime)
+            # Get the newest downloaded file
+            new_file_name = list(new_files)[0]  # Should only be one new file
+            downloaded_file = temp_dir / new_file_name
             
-            # Read markdown content
-            with open(latest_md_file, 'r', encoding='utf-8') as f:
-                md_content = f.read()
+            logger.info(f"📄 Processing downloaded file: {new_file_name}")
             
-            # Extract the final answer from markdown content
-            response = await self._extract_final_answer_from_markdown(md_content)
+            # Use content differ to extract only new content
+            extracted_response = await self.content_differ.process_new_download(downloaded_file)
             
-            if response and len(response.strip()) > 10:
-                # Save processed response to new MD file with timestamp
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:-3]
-                processed_file = temp_dir / f"searcher{worker_id}-{timestamp}.md"
-                
-                with open(processed_file, 'w', encoding='utf-8') as f:
-                    f.write(response)
-                
+            if extracted_response and len(extracted_response.strip()) > 10:
                 self.worker_status[worker_id] = 'ready'
-                logger.info(f"✅ Response extracted and saved to: {processed_file} ({len(response)} chars)")
-                return response
+                logger.info(f"✅ Response extracted via differential analysis ({len(extracted_response)} chars)")
+                return extracted_response
             else:
-                logger.warning(f"⚠️ No valid response extracted from {latest_md_file}")
+                logger.warning(f"⚠️ No valid response extracted via differential analysis")
                 self.worker_status[worker_id] = 'ready'
                 return None
                 
@@ -786,12 +727,16 @@ class VNCManager:
         active_workers = sum(1 for status in self.worker_status.values() 
                            if status in ['ready', 'working', 'processing'])
         
+        # Get content differ stats
+        differ_stats = await self.content_differ.get_stats() if hasattr(self, 'content_differ') else {}
+        
         return {
             "vnc_running": self.vnc_running,
             "workers_initialized": self.workers_initialized,
             "active_workers": active_workers,
             "worker_status": self.worker_status.copy(),
-            "last_activity": self.last_activity.isoformat() if self.last_activity else None
+            "last_activity": self.last_activity.isoformat() if self.last_activity else None,
+            "content_differ": differ_stats
         }
     
     async def reset(self) -> bool:
@@ -816,6 +761,10 @@ class VNCManager:
             # Stop VNC response detector
             if hasattr(self, 'response_detector'):
                 await self.response_detector.stop_monitoring()
+            
+            # Clean up content differ and temp files
+            if hasattr(self, 'content_differ'):
+                await self.content_differ.cleanup_temp_directory()
             
             # Kill all browser processes
             browser_commands = [
